@@ -5,6 +5,14 @@ set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
 if [[ ${1:-} == --system ]]; then
+    if command -v pacman >/dev/null && {
+        pacman -Qq y900-porting-services >/dev/null 2>&1 ||
+        pacman -Qq dux-lenovo-extras >/dev/null 2>&1 ||
+        pacman -Qq tb522fu-dux-lenovo-extras >/dev/null 2>&1
+    }; then
+        echo "Managed Y900 installation detected. Use the pacman package in README.md." >&2
+        exit 1
+    fi
     install -Dm755 lenovo-extras-ctl /usr/local/bin/lenovo-extras-ctl
     install -Dm755 tb522fu-gaze-awake /usr/local/libexec/tb522fu-gaze-awake
     install -Dm644 tb522fu-gaze-awake.service /usr/lib/systemd/user/tb522fu-gaze-awake.service

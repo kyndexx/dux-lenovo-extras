@@ -47,7 +47,65 @@ Lenovo Y900 (TB522FU / SM8750) 的独立 Dux 插件、设置页与 Control Cente
 - `dux-core-portrait-clock.patch`（历史 2.1）：竖屏锁屏时钟避让已并入 DMS `main` (`bacd849ab4`)。
 - `dux-core-pinyin-sort.patch`（历史 2.1）：应用抽屉中文拼音排序已并入 DMS `main` (`4919d410c`)。
 
-## 安装
+## Arch Linux ARM 系统插件包
+
+TB522FU 上使用 [本地构建脚本](packaging/build.py) 生成 pacman 包。此方式面向已安装
+`y900-porting-services` 的 Dux 2.x 桌面。不要同时运行下方的独立安装脚本。
+三项插件位于 `/etc/xdg/quickshell/dms-plugins/`，另安装
+`/usr/local/bin/lenovo-extras-ctl` 和 `/etc/udev/rules.d/70-lenovo-extras.rules`。
+注视服务、键盘服务和电源脚本由原有软件包管理，本包不写入这些路径，也不安装 AON 规则。
+
+在工作站的仓库根目录运行，使用 Python 3.11 标准库即可。输出目录需已存在，脚本拒绝覆盖同名包。
+
+```bash
+pkg=tb522fu-dux-lenovo-extras-0.2.2.r7a976af-1-any.pkg.tar.gz
+python3 packaging/build.py
+python3 packaging/build.py --verify "$pkg"
+sha256sum "$pkg"
+```
+
+默认沿用参考包的构建时间，可通过 `SOURCE_DATE_EPOCH` 覆盖。参考包的 SHA-256 为
+`2a2a0451b22559997e2da83a359617f7f80bcf101b6c3771811dfb37ffeee93b`。
+时间或压缩库差异可能改变归档散列。`--verify` 根据当前源码核对文件清单、内容、
+属主、权限、包元数据和解压后的 MTREE。升级时请同步修改版本和参考值。
+
+将包传至平板后，在包所在目录比对工作站输出的 SHA-256，再通过 pacman 安装。
+本包与 `dux-lenovo-extras` 冲突。若存在其他来源的同名文件，先用 `pacman -Qo`
+检查归属。检查用户插件目录是否有重复的 ID，避免旧版遮盖系统安装。
+
+```bash
+pkg=tb522fu-dux-lenovo-extras-0.2.2.r7a976af-1-any.pkg.tar.gz
+sha256sum "$pkg"
+sudo pacman -U "./$pkg"
+pacman -Qkk tb522fu-dux-lenovo-extras
+sudo udevadm control --reload
+```
+
+重新启动后，用日常桌面账号在 Dux 插件设置中启用 `lenovoExtras`、
+`lenovoKbdLight` 和 `lenovoRingLight`。重启能清除旧版 udev 规则留在
+sysfs 上的权限。规则仅向 `wheel` 组开放指定键盘、灯环、手电筒亮度和
+触控双击属性。不要为插件单独授予管理组成员资格。以下命令只检查权限，
+磁吸键盘未连接时会跳过其节点。
+
+```bash
+for path in /sys/class/leds/lenovo:white:kbd_backlight/{brightness,../../rgb,../../mode,../../speed} \
+            /sys/class/leds/aw22127:rgb:indicator/{brightness,multi_intensity,rotation,cycle,zone_colors} \
+            /sys/class/leds/white:flash/brightness /sys/bus/spi/devices/spi0.0/double_tap; do
+    [ -e "$path" ] || continue
+    if [ -r "$path" ] && [ -w "$path" ]; then
+        printf 'rw %s\n' "$path"
+    else
+        printf 'check %s\n' "$path"
+    fi
+done
+```
+
+参考部署已加载三个插件，日常账号确认八个属性可写。可见节点取决于已连接的设备。
+AON 注视功能尚未验证。卸载前在 Dux 中停用三个插件，再运行
+`sudo pacman -R tb522fu-dux-lenovo-extras`，重启后复查权限。卸载保留用户配置与
+`y900-porting-services`。
+
+## 独立安装（未使用上述系统包的环境）
 
 需要内核已包含:
 - `drivers/input/misc/lenovo-yoga-keyboard.c` 的 `rgb`/`mode`/`speed` 属性与完整原厂 RGB 效果帧
