@@ -1,8 +1,8 @@
 #!/usr/bin/python3
 """Focused decision tests for the candidate tb522fu-power.
 
-Run with the system interpreter (the board's), not a conda one:
-    /usr/bin/python3 -m unittest -v test_tb522fu_power.py
+From the repository root:
+    python -IB -m unittest discover -s power -p test_tb522fu_power.py
 No D-Bus, compositor, backlight, or lid device is touched.
 """
 from contextlib import redirect_stdout
@@ -11,32 +11,39 @@ import importlib.util
 import io
 import os
 from pathlib import Path
-import shutil
+import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
-TMP = HERE / 'tmp'
-RUNTIME_TMP = TMP / 'runtime'
-RUNTIME_TMP.mkdir(parents=True, exist_ok=True)
 
 
-def load_module():
-    os.environ.setdefault('XDG_RUNTIME_DIR', str(RUNTIME_TMP))
+def load_module(root):
+    # Keep Linux desktop imports local to this test module on build hosts.
+    stubs = {
+        'dbus': SimpleNamespace(),
+        'dbus.mainloop.glib': SimpleNamespace(DBusGMainLoop=None),
+        'gi.repository': SimpleNamespace(GLib=None, GLibUnix=None),
+    }
+    if os.name == 'nt':
+        stubs['fcntl'] = SimpleNamespace(LOCK_EX=2, flock=lambda fd, op: None)
     loader = importlib.machinery.SourceFileLoader('tb522fu_power', str(HERE / 'tb522fu-power'))
     spec = importlib.util.spec_from_loader(loader.name, loader)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    with patch.dict(sys.modules, stubs), patch.dict(os.environ, XDG_RUNTIME_DIR=str(root)):
+        spec.loader.exec_module(module)
     return module
 
 
 class PowerActions(unittest.TestCase):
     def setUp(self):
-        self.mod = load_module()
-        self.root = Path(tempfile.mkdtemp(dir=TMP))
-        self.addCleanup(shutil.rmtree, self.root, True)
-        self.mod.RUNTIME = self.root
+        runtime = tempfile.TemporaryDirectory(dir=HERE)
+        self.addCleanup(runtime.cleanup)
+        self.root = Path(runtime.name)
+        self.mod = load_module(self.root)
         self.mod.SAVED = self.root / 'saved'
         self.mod.RESUMED = self.root / 'resumed'
         self.level = 331
@@ -196,6 +203,54 @@ class PowerActions(unittest.TestCase):
         self.assertFalse(self.mod.SAVED.exists())
         self.assertTrue(self.mod.RESUMED.exists())
         self.assertEqual(self.level, 331)
+
+    def test_stop_post_wakes_once_and_preserves_new_brightness(self):
+        self.lid = False
+        self.mod.write_saved(512)
+        self.mod.stop_unit = self.mod.wake
+        self.mod.handle('resume')
+        self.mod.handle('resume')
+        self.assertEqual(self.outputs, [(True, 331)])
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.panel_events, [(False, 331)])
+        self.assertIsNone(self.mod.read_saved())
+        self.assertTrue(self.is_locked)
+
+    def test_brightness_change_during_monitor_wake_wins(self):
+        self.lid = False
+        self.level = 0
+        self.mod.write_saved(512)
+
+        def power_on(on):
+            self.assertTrue(on)
+            self.level = 723
+
+        self.mod.monitor_power = power_on
+        self.mod.handle('resume')
+        self.assertEqual(self.calls, [('stop',)])
+        self.assertEqual(self.panel_events, [(False, 723)])
+
+    def test_failed_monitor_wake_keeps_saved_level_for_retry(self):
+        self.lid = False
+        self.mod.write_saved(512)
+        with patch.object(self.mod, 'monitor_power', side_effect=RuntimeError('DPMS failed')):
+            with self.assertRaisesRegex(RuntimeError, 'DPMS failed'):
+                self.mod.handle('resume')
+        self.assertEqual(self.mod.read_saved(), 512)
+        self.assertFalse(self.mod.RESUMED.exists())
+        self.assertEqual(self.panel_events, [])
+        self.mod.handle('resume')
+        self.assertEqual(self.outputs, [(True, 331)])
+        self.assertEqual(self.panel_events, [(False, 331)])
+        self.assertIsNone(self.mod.read_saved())
+
+    def test_stop_post_cannot_wake_with_new_brightness_under_cover(self):
+        self.lid = True
+        self.mod.write_saved(512)
+        self.assertFalse(self.mod.wake())
+        self.assertEqual(self.outputs, [])
+        self.assertEqual(self.panel_events, [])
+        self.assertEqual(self.mod.read_saved(), 512)
 
     def test_resume_does_not_light_a_closed_lid(self):
         # The regression: swayidle's resume carries a still-open logind value.
@@ -484,6 +539,7 @@ class PowerActions(unittest.TestCase):
             def GetAll(self, iface):
                 return state
 
+        self.mod.os = SimpleNamespace(environ={'XDG_SESSION_ID': '1'}, getuid=lambda: 1000)
         self.mod.dbus.SystemBus = lambda: Bus()
         self.mod.dbus.Interface = lambda obj, iface: (
             Manager() if iface.endswith('.Manager') else
@@ -492,7 +548,7 @@ class PowerActions(unittest.TestCase):
 
     def foreground_state(self):
         return {'Active': True, 'Remote': False, 'Type': 'wayland',
-                'Seat': ['seat0'], 'User': [os.getuid()]}
+                'Seat': ['seat0'], 'User': [1000]}
 
     def test_main_runs_actions_under_the_lock(self):
         self.fake_dbus(self.foreground_state())

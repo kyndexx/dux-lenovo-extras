@@ -3,8 +3,11 @@
 import importlib.machinery
 import importlib.util
 from pathlib import Path
+import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 
 import tb522fu_display as display
 
@@ -12,10 +15,32 @@ import tb522fu_display as display
 loader = importlib.machinery.SourceFileLoader(
     'greeter_light', str(Path(__file__).with_name('tb522fu-greeter-light')))
 g = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-loader.exec_module(g)
+with patch.dict(sys.modules, {'dbus': SimpleNamespace(), 'fcntl': SimpleNamespace()}):
+    loader.exec_module(g)
 
 
 class GreeterHandoff(unittest.TestCase):
+    def test_explicit_wake_after_another_writer_sets_brightness(self):
+        self.assertEqual(g.desired_level('resume', False, 712, 331, False), 712)
+        for saved in (None, 0, 1, 4096):
+            self.assertIsNone(g.desired_level('resume', False, 712, saved, False))
+        self.assertEqual(g.desired_level('resume', True, 712, 331, False), 0)
+
+    def test_monitor_on_preserves_a_concurrent_brightness_change(self):
+        control = Mock()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(g, 'BACKLIGHT', Path(tmp)), \
+                patch.object(g, 'monitor_power') as power, patch.object(g.dbus, 'UInt32', int, create=True):
+            target = Path(tmp) / 'brightness'
+            target.write_text('0')
+            power.side_effect = lambda on: target.write_text('712')
+            g.restore_light(control, 331)
+            power.assert_called_once_with(True)
+            control.SetBrightness.assert_not_called()
+            power.side_effect = None
+            target.write_text('0')
+            g.restore_light(control, 331)
+            control.SetBrightness.assert_called_once_with('backlight', g.PANEL, 331, timeout=2)
+
     def test_button_and_hardware_wake_can_repeat_before_idle_timeout(self):
         for action in ('toggle', 'idle'):
             level = 1117

@@ -36,6 +36,8 @@ def desired_level(action, closed, level, saved, just_resumed):
     if action == 'cover' or (action in ('toggle', 'idle') and just_resumed):
         return None
     if level > 1:
+        if action == 'resume' and saved is not None and 1 < saved <= 4095:
+            return level
         return 0 if action in ('idle', 'toggle') else None
     if action in ('handoff', 'resume', 'toggle'):
         # A different UID may have blanked the panel. Never read another UID's state.
@@ -49,6 +51,13 @@ def read_number(path, convert):
     except (FileNotFoundError, ValueError):
         # A killed greeter may have left an empty file in this runtime directory.
         return 0
+
+
+def restore_light(control, target):
+    # A nonzero brightness request can coexist with a powered-off output.
+    monitor_power(True)
+    if int((BACKLIGHT / 'brightness').read_text()) <= 1:
+        control.SetBrightness('backlight', PANEL, dbus.UInt32(target), timeout=2)
 
 
 def main(action):
@@ -94,8 +103,7 @@ def main(action):
                     state.unlink(missing_ok=True)
                     raise
         else:
-            monitor_power(True)
-            control.SetBrightness('backlight', PANEL, dbus.UInt32(target), timeout=2)
+            restore_light(control, target)
             state.unlink(missing_ok=True)
             resumed.write_text(str(time.monotonic()))
 

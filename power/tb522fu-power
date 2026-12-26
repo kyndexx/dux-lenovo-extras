@@ -98,11 +98,13 @@ def wake(saved=None):
     # A new lid close can arrive while the caller waits for systemctl stop.
     if wait_lid(False) is True:
         return False
-    if brightness() <= 1:
-        monitor_power(True)
-        change(saved)
-    elif not SAVED.exists():
+    if not SAVED.exists() and brightness() > 1:
         return True  # ExecStopPost already restored and notified Dux.
+    # A nonzero backlight target says nothing about DPMS. Another writer
+    # may also set a new level while niri is bringing the output back.
+    monitor_power(True)
+    if brightness() <= 1:
+        change(saved)
     panel_blanked(False)
     SAVED.unlink(missing_ok=True)
     return True

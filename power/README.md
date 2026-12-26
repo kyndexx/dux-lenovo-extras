@@ -84,6 +84,21 @@ file exists.
   Gesture sleep is skipped when any of those three BOE enable GPIOs is absent
   (rollback devicetree).
 
+## Wake checks on a build host
+
+Run `python -IB -m unittest discover -s power -p "test_*.py"` at the
+repository root. The tests stub the desktop bus and GLib, plus file locking
+on Windows. They exercise decisions without a running compositor.
+
+With a saved level and an open cover, wake requests monitor power even if
+the backlight target is already positive. It restores the saved level only
+if the target remains at 0 or 1 after the request. A failed request leaves
+the saved level available for retry. A successful stop helper clears it
+after Dux acknowledges the panel state so the caller can skip a second wake.
+The greeter uses its own saved level on explicit resume. It leaves an
+already lit session alone during handoff. Keep the greeter guard's file
+hashes matched to the reviewed package when testing a new version.
+
 ## Residual limits
 
 - This is display blanking/locking, not system suspend. A hardware double tap
